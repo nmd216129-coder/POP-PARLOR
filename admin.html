@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Shop admin</title>
+<style>
+:root{--bg:#fff3c9;--ink:#1c2b5a;--hot:#ff5a36;--card:#fffaf0;--ok:#1f7a5a}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.5 system-ui,sans-serif}
+main{max-width:780px;margin:auto;padding:18px}
+h1{margin:0 0 12px;font-size:1.6rem}
+button,input,select,textarea{font:inherit;border-radius:10px;border:2px solid var(--ink);padding:10px 14px;background:#fff;color:var(--ink)}
+button{background:var(--ink);color:var(--bg);font-weight:700;cursor:pointer}
+button:disabled{opacity:.5}
+input,textarea{width:100%;margin-bottom:8px}
+input[type=checkbox]{width:auto;margin:0 6px 0 0}
+input[type=color]{padding:2px;height:44px}
+header{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px;flex-wrap:wrap}
+.tabs{display:flex;gap:8px;overflow-x:auto;margin-bottom:14px}
+.tabs button{white-space:nowrap;background:#fff;color:var(--ink)}
+.tabs .on{background:var(--ink);color:var(--bg)}
+.o,.pr{background:var(--card);border:3px solid var(--ink);border-radius:16px;padding:14px;margin-bottom:14px;box-shadow:5px 5px 0 var(--ink)}
+.o h3{margin:0;font-size:1.1rem;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.o ul{margin:8px 0;padding-left:20px}
+.o small,.pr small{opacity:.7}
+.warn{background:#ffe0d6;border:2px solid var(--hot);border-radius:10px;padding:6px 10px;margin:8px 0}
+.s-new{color:var(--hot)}.s-confirmed{color:#b87900}.s-delivered{color:var(--ok)}.s-cancelled{opacity:.6}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.row{display:flex;gap:8px;flex-wrap:wrap}
+a{color:var(--ink);font-weight:700}
+#msg{min-height:1.5em}
+</style>
+</head>
+<body>
+<main id="login">
+<h1>Shop admin</h1>
+<form id="lf">
+<input id="em" type="email" required placeholder="Admin email" autocomplete="username">
+<input id="pw" type="password" required placeholder="Password" autocomplete="current-password">
+<button id="lb">Sign in</button>
+</form>
+<p id="lm" role="status"></p>
+</main>
+<main id="app" hidden>
+<header><h1>Shop admin</h1><span class="row"><button id="alerts">Enable alerts</button><button id="out">Sign out</button></span></header>
+<div class="tabs" id="views"><button data-v="orders" class="on">Orders</button><button data-v="products">Products</button></div>
+<div id="msg" role="status"></div>
+<section id="orders-v"><div class="tabs" id="tabs"></div><div id="list"></div></section>
+<section id="products-v" hidden><div id="plist"></div></section>
+</main>
+<script type="module">
+import {firebaseConfig,PRODUCTS as DEFAULTS,DELIVERY,CURRENCY,configured} from "./shop-data.js";
+const $=id=>document.getElementById(id);
+const esc=s=>String(s==null?"":s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const money=n=>CURRENCY+Number(n).toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2});
+const STATUS=["new","confirmed","delivered","cancelled"];
+if(!configured){
+  $("lm").textContent="Add your Firebase settings in shop-data.js first.";
+  $("lb").disabled=true;
+}else{
+  const {initializeApp}=await import("https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js");
+  const {getAuth,signInWithEmailAndPassword,onAuthStateChanged,signOut}=await import("https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js");
+  const {getFirestore,collection,query,orderBy,limit,onSnapshot,doc,updateDoc,setDoc,deleteDoc}=await import("https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js");
+  const app=initializeApp(firebaseConfig),auth=getAuth(app),db=getFirestore(app);
+  let orders=[],products=[],tab="all",view="orders",stops=[],firstO=true,fresh=0;
+  const catalog=()=>{const list=products.length?products:DEFAULTS;return Object.fromEntries(list.map(p=>[p.id,p]))};
+
+  /* sign in */
+  $("lf").onsubmit=async e=>{
+    e.preventDefault();$("lb").disabled=true;$("lm").textContent="Signing in...";
+    try{await signInWithEmailAndPassword(auth,$("em").value.trim(),$("pw").value);$("lm").textContent=""}
+    catch(err){$("lm").textContent="Sign in failed. Check the email and password."}
+    $("lb").disabled=false};
+  $("out").onclick=()=>signOut(auth);
+
+  /* alerts for new orders */
+  let AC=null;
+  const beep=()=>{try{AC=AC||new (window.AudioContext||window.webkitAudioContext)();const o=AC.createOscillator(),g=AC.createGain();o.frequency.value=880;g.gain.setValueAtTime(.2,AC.currentTime);g.gain.exponentialRampToValueAtTime(.001,AC.currentTime+.5);o.connect(g);g.connect(AC.destination);o.start();o.stop(AC.currentTime+.5)}catch(e){}};
+  $("alerts").onclick=async()=>{try{if("Notification" in window)await Notification.requestPermission();beep();$("alerts").textContent="Alerts on"}catch(e){}};
+  const alertNew=o=>{
+    fresh++;document.title="("+fresh+") New order";beep();
+    try{if("Notification" in window&&Notification.permission==="granted")new Notification("New order",{body:(o.name||"")+" - "+money(o.total||0)})}catch(e){}
+  };
+  document.addEventListener("visibilitychange",()=>{if(!document.hidden){fresh=0;document.title="Shop admin"}});
+
+  /* data */
+  onAuthStateChanged(auth,user=>{
+    stops.forEach(s=>s());stops=[];firstO=true;
+    $("login").hidden=!!user;$("app").hidden=!user;
+    if(!user)return;
+    const fail=err=>{console.error(err);$("msg").textContent=err.code==="permission-denied"?"This account is not allowed here. Check the admin uid in your Firestore rules.":"Could not load data."};
+    stops.push(onSnapshot(query(collection(db,"orders"),orderBy("createdAt","desc"),limit(100)),snap=>{
+      if(!firstO)snap.docChanges().forEach(c=>{if(c.type==="added"&&!c.doc.metadata.hasPendingWrites)alertNew(c.doc.data())});
+      firstO=false;
+      orders=snap.docs.map(d=>({id:d.id,...d.data()}));$("msg").textContent="";drawOrders();
+    },fail));
+    stops.push(onSnapshot(collection(db,"products"),snap=>{
+      products=snap.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>(a.order==null?99:a.order)-(b.order==null?99:b.order));
+      drawProducts();drawOrders();
+    },fail));
+  });
+
+  /* views */
+  $("views").onclick=e=>{const v=e.target.dataset.v;if(!v)return;view=v;
+    [...$("views").children].forEach(b=>b.classList.toggle("on",b.dataset.v===v));
+    $("orders-v").hidden=v!=="orders";$("products-v").hidden=v!=="products"};
+
+  /* orders */
+  function drawOrders(){
+    const cnt=s=>orders.filter(o=>o.status===s).length;
+    $("tabs").innerHTML=["all",...STATUS].map(s=>`<button data-t="${s}" class="${tab===s?"on":""}">${s} (${s==="all"?orders.length:cnt(s)})</button>`).join("");
+    const cat=catalog();
+    const shown=orders.filter(o=>tab==="all"||o.status===tab);
+    $("list").innerHTML=shown.length?shown.map(o=>{
+      const items=Array.isArray(o.items)?o.items:[];
+      let expect=DELIVERY,bad=false;
+      items.forEach(i=>{const p=cat[i.id];if(!p||Number(p.price)!==Number(i.price))bad=true;expect+=(p?Number(p.price):0)*Number(i.qty||0)});
+      if(Math.abs(expect-Number(o.total))>0.001)bad=true;
+      const when=o.createdAt&&o.createdAt.toDate?o.createdAt.toDate().toLocaleString():"just now";
+      const pay=o.pay&&o.pay!=="cod"?`${esc(o.pay)} - transaction ID: <b>${esc(o.trx)}</b>`:"cash on delivery";
+      return `<article class="o"><h3><span>#${esc(o.code||o.id.slice(0,6).toUpperCase())} <small>${esc(when)}</small></span><span class="s-${esc(o.status)}">${esc(o.status)}</span></h3>
+<p><b>${esc(o.name)}</b><br><a href="tel:${esc(o.phone)}">${esc(o.phone)}</a><br>${esc(o.address)}</p>
+<ul>${items.map(i=>`<li>${esc(i.qty)} &times; ${esc(i.name)} <small>${money(i.price)}</small></li>`).join("")}</ul>
+<p><b>Total: ${money(o.total)}</b> <small>(incl. delivery ${money(DELIVERY)})</small><br><small>Payment: ${pay}</small></p>
+${bad?`<div class="warn">Prices or total do not match your catalog. Expected ${money(expect)}. Check before confirming.</div>`:""}
+<select data-id="${esc(o.id)}" data-code="${esc(o.code||"")}" aria-label="Order status">${STATUS.map(s=>`<option ${s===o.status?"selected":""}>${s}</option>`).join("")}</select></article>`}).join(""):"<p>No orders here yet.</p>";
+  }
+  document.addEventListener("click",e=>{if(e.target.dataset.t){tab=e.target.dataset.t;drawOrders()}});
+  document.addEventListener("change",async e=>{
+    const id=e.target.dataset&&e.target.dataset.id;if(!id)return;
+    try{
+      await updateDoc(doc(db,"orders",id),{status:e.target.value});
+      const code=e.target.dataset.code;
+      if(code)await setDoc(doc(db,"tracking",code),{status:e.target.value},{merge:true});
+    }catch(err){console.error(err);$("msg").textContent="Could not update the status."}
+  });
+
+  /* products */
+  const slug=s=>String(s).toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"").slice(0,40)||"item";
+  function drawProducts(){
+    const add=`<div class="pr"><b>Add a product</b>
+<input id="nn" placeholder="Name" maxlength="60"><input id="nd" placeholder="Short description" maxlength="120">
+<div class="grid2"><input id="np" type="number" step="0.01" min="0" placeholder="Price"><input id="ns" type="number" step="1" min="0" placeholder="Stock (empty = unlimited)"></div>
+<button data-add="1">Add product</button></div>`;
+    const seed=products.length?"":`<div class="pr"><b>No products saved yet.</b><p>The shop is using the starter list from shop-data.js. Save it to your database so you can edit it here.</p><button data-seed="1">Load starter products</button></div>`;
+    $("plist").innerHTML=add+seed+products.map(p=>`<div class="pr" data-pid="${esc(p.id)}"><b>${esc(p.name)}</b> <small>${esc(p.id)}</small>
+<input data-f="name" value="${esc(p.name)}" maxlength="60"><input data-f="desc" value="${esc(p.desc||"")}" maxlength="120">
+<div class="grid2"><input data-f="price" type="number" step="0.01" min="0" value="${esc(p.price)}"><input data-f="stock" type="number" step="1" min="0" value="${p.stock==null?"":esc(p.stock)}" placeholder="Stock (empty = unlimited)"></div>
+<div class="grid2"><input data-f="color" type="color" value="${esc(p.color||"#e0457b")}"><input data-f="order" type="number" step="1" value="${p.order==null?"":esc(p.order)}" placeholder="Order"></div>
+<label><input data-f="active" type="checkbox" ${p.active===false?"":"checked"}> Show in shop</label>
+<div class="row"><button data-save="${esc(p.id)}">Save</button><button data-del="${esc(p.id)}" style="background:#b3203a">Delete</button></div></div>`).join("");
+  }
+  const read=card=>{
+    const g=f=>card.querySelector(`[data-f="${f}"]`);
+    const d={name:g("name").value.trim(),desc:g("desc").value.trim(),price:parseFloat(g("price").value),color:g("color").value,active:g("active").checked};
+    if(g("stock").value!=="")d.stock=Math.max(0,parseInt(g("stock").value,10));
+    if(g("order").value!=="")d.order=parseInt(g("order").value,10);
+    return d;
+  };
+  document.addEventListener("click",async e=>{
+    const d=e.target.dataset;if(!d)return;
+    try{
+      if(d.save){const card=e.target.closest("[data-pid]"),data=read(card);
+        if(!data.name||!(data.price>=0)){$("msg").textContent="Please enter a name and a price.";return}
+        await setDoc(doc(db,"products",d.save),data);$("msg").textContent="Saved.";}
+      if(d.del&&confirm("Delete this product?")){await deleteDoc(doc(db,"products",d.del))}
+      if(d.add){const name=$("nn").value.trim(),price=parseFloat($("np").value);
+        if(!name||!(price>=0)){$("msg").textContent="Please enter a name and a price.";return}
+        let id=slug(name);if(products.some(p=>p.id===id))id+="-"+Math.random().toString(36).slice(2,6);
+        const data={name,desc:$("nd").value.trim(),price,color:"#e0457b",active:true,order:products.length};
+        if($("ns").value!=="")data.stock=Math.max(0,parseInt($("ns").value,10));
+        await setDoc(doc(db,"products",id),data);$("msg").textContent="Product added.";}
+      if(d.seed){for(const [i,p] of DEFAULTS.entries()){const {id,...rest}=p;await setDoc(doc(db,"products",id),{...rest,active:true,order:i})}$("msg").textContent="Starter products saved."}
+    }catch(err){console.error(err);$("msg").textContent="Could not save. Check that your rules allow the admin to write products."}
+  });
+}
+</script>
+</body>
+</html>
