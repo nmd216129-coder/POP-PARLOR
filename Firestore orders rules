@@ -1,0 +1,50 @@
+// ADD this inside your existing  match /databases/{database}/documents { ... }  block.
+// Do NOT replace your whole rules file, or you may break your other collections.
+// Then change PASTE_ADMIN_UID to the admin's User UID (Firebase console > Authentication > Users).
+// If your rules already define a function called isShopAdmin, rename this one.
+// If you already added the older version of these rules, replace those blocks with these.
+
+function isShopAdmin() {
+  return request.auth != null && request.auth.uid == "PASTE_ADMIN_UID";
+}
+
+// Orders: anyone can place one (with exactly these fields), only the admin can read or change them.
+match /orders/{orderId} {
+  allow create: if request.resource.data.keys().hasOnly(
+        ['items', 'total', 'name', 'phone', 'address', 'status', 'code', 'pay', 'trx', 'createdAt'])
+    && request.resource.data.status == 'new'
+    && request.resource.data.createdAt == request.time
+    && request.resource.data.code is string && request.resource.data.code.size() == 8
+    && request.resource.data.pay in ['cod', 'bkash', 'nagad']
+    && request.resource.data.trx is string && request.resource.data.trx.size() <= 30
+    && request.resource.data.name is string
+    && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 80
+    && request.resource.data.phone is string
+    && request.resource.data.phone.size() >= 6 && request.resource.data.phone.size() <= 20
+    && request.resource.data.address is string
+    && request.resource.data.address.size() >= 5 && request.resource.data.address.size() <= 300
+    && request.resource.data.total is number
+    && request.resource.data.total > 0 && request.resource.data.total < 1000000
+    && request.resource.data.items is list
+    && request.resource.data.items.size() > 0 && request.resource.data.items.size() <= 20;
+  allow read, update, delete: if isShopAdmin();
+}
+
+// Order tracking: a customer can look up ONE status by its secret 8-character code.
+// Nobody can list them. The admin updates the status.
+match /tracking/{code} {
+  allow get: if true;
+  allow list: if false;
+  allow create: if isShopAdmin() || (
+        code.size() == 8
+        && request.resource.data.keys().hasOnly(['status', 'createdAt'])
+        && request.resource.data.status == 'new'
+        && request.resource.data.createdAt == request.time);
+  allow update, delete: if isShopAdmin();
+}
+
+// Products: everyone can read, only the admin can change.
+match /products/{productId} {
+  allow read: if true;
+  allow write: if isShopAdmin();
+}
